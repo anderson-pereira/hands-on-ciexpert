@@ -32,7 +32,8 @@ module minisoc_pll_mock (
     //-------------------------------------------------------------------------
     // 8-bit Maximal-Length LFSR (x^8 + x^6 + x^5 + x^4 + 1) for Lock Delay
     //-------------------------------------------------------------------------
-    wire lfsr_fb = lfsr_q[7] ^ lfsr_q[5] ^ lfsr_q[4] ^ lfsr_q[3];
+    wire lfsr_fb    = lfsr_q[7] ^ lfsr_q[5] ^ lfsr_q[4] ^ lfsr_q[3];
+    wire gates_open = en_div1 | en_divn;
 
     always_ff @(posedge i_clk) begin
         if (!i_rst_n) begin
@@ -48,13 +49,20 @@ module minisoc_pll_mock (
                 o_locked    <= 1'b0;
                 lock_cnt    <= 8'd0;
                 lock_target <= {2'b00, lfsr_q[5:0]} + 8'd16; // 16..79 ref cycles
-                div_sel_q   <= i_div_sel;
+                if (!gates_open) begin
+                    div_sel_q <= i_div_sel;
+                end
             end else if (i_div_sel != div_sel_q) begin
-                // Re-acquire lock cleanly if divider changes while enabled
+                // Close clock gates cleanly before switching divider mux
                 o_locked    <= 1'b0;
                 lock_cnt    <= 8'd0;
                 lock_target <= {2'b00, lfsr_q[5:0]} + 8'd16;
-                div_sel_q   <= i_div_sel;
+                if (!gates_open) begin
+                    div_sel_q <= i_div_sel;
+                end
+            end else if (gates_open && !o_locked) begin
+                // Wait for previous clock gate to close completely before counting
+                lock_cnt <= 8'd0;
             end else if (lock_cnt < lock_target) begin
                 lock_cnt <= lock_cnt + 8'd1;
                 o_locked <= 1'b0;
@@ -65,11 +73,19 @@ module minisoc_pll_mock (
     end
 
     //-------------------------------------------------------------------------
-    // Synchronous Clock Divider (/2, /4, /8)
+    // Synchronous Clock Divider (/2, /4, /8) — Runt-Free Stop on Unlock
     //-------------------------------------------------------------------------
+    wire lock_active = i_enable && (i_div_sel == div_sel_q) && o_locked;
+
     always_ff @(posedge i_clk) begin
-        if (!i_rst_n || !o_locked) begin
+        if (!i_rst_n) begin
             div_cnt <= 3'd0;
+        end else if (!lock_active) begin
+            if (div_clk_mux) begin
+                div_cnt <= div_cnt + 3'd1;
+            end else begin
+                div_cnt <= 3'd0;
+            end
         end else begin
             div_cnt <= div_cnt + 3'd1;
         end
